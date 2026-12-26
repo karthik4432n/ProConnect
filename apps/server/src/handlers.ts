@@ -6,6 +6,7 @@ import {
   PresenceUpdatePayloadSchema,
   RoomCreatePayloadSchema,
   RoomJoinPayloadSchema,
+  RoomObservePayloadSchema,
   computeWarnings,
   validatePayload,
   type CommitRequestAck,
@@ -13,6 +14,7 @@ import {
   type Member,
   type RoomCreateAck,
   type RoomJoinAck,
+  type RoomObserveAck,
   type RoomState,
 } from "@proconnect/protocol";
 import {
@@ -25,6 +27,7 @@ import type { RoomStore } from "./store.js";
 export interface SocketData {
   roomCode?: string;
   memberId?: string;
+  observingRoom?: string;
 }
 
 export type ProConnectSocket = Socket<
@@ -47,6 +50,8 @@ export interface HandlerContext {
   now: () => number;
   /** Tracks which socket currently owns a given memberId so stale disconnects cannot clobber a reconnect. */
   activeSocketByMember: Map<string, string>;
+  /** Tracks read-only observer socket IDs per room so eviction can notify and detach them cleanly. */
+  observersByRoom: Map<string, Set<string>>;
   /** Tracks last room activity timestamp (ms) for empty-room TTL eviction. */
   roomLastActivity: Map<string, number>;
   /** Serializes async operations per room to avoid race conditions across awaits. */
@@ -219,10 +224,36 @@ function disconnectPreviousMemberSocket(
   ctx.activeSocketByMember.set(memberId, newSocketId);
 }
 
+async function detachObserver(
+  ctx: HandlerContext,
+  socket: ProConnectSocket,
+): Promise<void> {
+  const roomCode = socket.data.observingRoom;
+  if (!roomCode) return;
+
+  socket.data.observingRoom = undefined;
+  const observers = ctx.observersByRoom.get(roomCode);
+  if (observers) {
+    observers.delete(socket.id);
+    if (observers.size === 0) {
+      ctx.observersByRoom.delete(roomCode);
+    }
+  }
+  await socket.leave(roomCode);
+}
+
 function resolveSession(
   socket: ProConnectSocket,
   ack?: unknown,
 ): { roomCode: string; memberId: string } | null {
+  if (socket.data.observingRoom && !socket.data.memberId) {
+    sendError(
+      socket,
+      "Observers have read-only access and cannot perform this action.",
+      ack,
+    );
+    return null;
+  }
   const roomCode = socket.data.roomCode;
   const memberId = socket.data.memberId;
   if (!roomCode || !memberId) {
@@ -292,6 +323,9 @@ export function registerSocketHandlers(
         return;
       }
 
+      if (socket.data.observingRoom) {
+        await detachObserver(ctx, socket);
+      }
       if (socket.data.roomCode) {
         await detachSocketFromCurrentRoom(ctx, socket);
       }
@@ -495,6 +529,11 @@ export function registerSocketHandlers(
           ctx.activeSocketByMember.set(memberId, socket.id);
         }
 
+        // If the socket was previously observing a room, cleanly detach observer status.
+        if (socket.data.observingRoom) {
+          await detachObserver(ctx, socket);
+        }
+
         state.warnings = computeWarnings(state.members);
         await ctx.store.saveRoom(state);
         touchRoomActivity(ctx, roomCode, nowMs);
@@ -515,6 +554,84 @@ export function registerSocketHandlers(
       sendError(socket, "Failed to join room.", ack);
     } finally {
       if (!joinSucceeded && ctx.joinFailureCost > 1) {
+        const extraPenalty = ctx.joinFailureCost - 1;
+        ctx.joinRateLimiter.record(sKey, attemptNowMs, extraPenalty);
+        ctx.joinRateLimiter.record(iKey, attemptNowMs, extraPenalty);
+      }
+    }
+  });
+
+  socket.on(EVENTS.ROOM_OBSERVE, async (rawPayload: unknown, ack?: unknown) => {
+    const attemptNowMs = ctx.now();
+    const sKey = socketRateKey(socket.id);
+    const iKey = ipRateKey(socket);
+    if (!ctx.joinRateLimiter.allowBoth(sKey, iKey, attemptNowMs, 1)) {
+      sendError(
+        socket,
+        "Rate limit exceeded: too many room observe attempts. Please wait and try again.",
+        ack,
+      );
+      return;
+    }
+
+    let observeSucceeded = false;
+    try {
+      if (socket.data.roomCode || socket.data.memberId) {
+        sendError(
+          socket,
+          "Members cannot observe a room. Leave your current room first.",
+          ack,
+        );
+        return;
+      }
+
+      const validated = validatePayload(RoomObservePayloadSchema, rawPayload);
+      if (!validated.ok) {
+        sendError(socket, validated.error, ack);
+        return;
+      }
+
+      const { roomCode } = validated.data;
+      await withRoomLock(ctx, roomCode, async () => {
+        const state = await ctx.store.getRoom(roomCode);
+        if (!state) {
+          sendError(socket, `Room "${roomCode}" was not found.`, ack);
+          return;
+        }
+
+        // Re-check membership in case a concurrent event joined while awaiting the lock.
+        if (socket.data.roomCode || socket.data.memberId) {
+          sendError(
+            socket,
+            "Members cannot observe a room. Leave your current room first.",
+            ack,
+          );
+          return;
+        }
+
+        if (socket.data.observingRoom && socket.data.observingRoom !== roomCode) {
+          await detachObserver(ctx, socket);
+        }
+
+        let observers = ctx.observersByRoom.get(roomCode);
+        if (!observers) {
+          observers = new Set();
+          ctx.observersByRoom.set(roomCode, observers);
+        }
+        observers.add(socket.id);
+        socket.data.observingRoom = roomCode;
+        await socket.join(roomCode);
+
+        observeSucceeded = true;
+        if (typeof ack === "function") {
+          const response: RoomObserveAck = { state };
+          ack(response);
+        }
+      });
+    } catch {
+      sendError(socket, "Failed to observe room.", ack);
+    } finally {
+      if (!observeSucceeded && ctx.joinFailureCost > 1) {
         const extraPenalty = ctx.joinFailureCost - 1;
         ctx.joinRateLimiter.record(sKey, attemptNowMs, extraPenalty);
         ctx.joinRateLimiter.record(iKey, attemptNowMs, extraPenalty);
@@ -752,6 +869,7 @@ export function registerSocketHandlers(
     ctx.createRateLimiter.clear(sKey);
     ctx.joinRateLimiter.clear(sKey);
     try {
+      await detachObserver(ctx, socket);
       await detachSocketFromCurrentRoom(ctx, socket);
     } catch {
       // Never crash the server on disconnect cleanup failure.
@@ -820,6 +938,21 @@ export async function sweepRooms(ctx: HandlerContext): Promise<void> {
         if (nowMs - lastActivityAt >= ctx.roomTtlMs) {
           for (const member of state.members) {
             ctx.activeSocketByMember.delete(member.memberId);
+          }
+          const observers = ctx.observersByRoom.get(roomCode);
+          if (observers) {
+            for (const observerSocketId of observers) {
+              const observerSocket = ctx.io.sockets.sockets.get(observerSocketId);
+              if (observerSocket) {
+                observerSocket.emit(
+                  EVENTS.ERROR_MESSAGE,
+                  `Room "${roomCode}" has expired due to inactivity.`,
+                );
+                (observerSocket.data as SocketData).observingRoom = undefined;
+                void observerSocket.leave(roomCode);
+              }
+            }
+            ctx.observersByRoom.delete(roomCode);
           }
           ctx.roomLastActivity.delete(roomCode);
           await ctx.store.deleteRoom(roomCode);

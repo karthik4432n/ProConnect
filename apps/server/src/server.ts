@@ -1,4 +1,7 @@
+import { existsSync } from "node:fs";
 import http from "node:http";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import cors from "cors";
 import express from "express";
 import { Server } from "socket.io";
@@ -13,9 +16,15 @@ import {
 import { RATE_LIMITS, SlidingWindowRateLimiter } from "./rateLimiter.js";
 import { InMemoryRoomStore, type RoomStore } from "./store.js";
 
+const DEFAULT_DASHBOARD_DIST_DIR = resolve(
+  dirname(fileURLToPath(import.meta.url)),
+  "../../dashboard/dist",
+);
+
 export interface ProConnectServerOptions {
   corsOrigin?: string | string[];
   store?: RoomStore;
+  dashboardDistDir?: string;
   presenceTimeoutMs?: number;
   commitSlotTtlMs?: number;
   roomTtlMs?: number;
@@ -66,6 +75,23 @@ export function createProConnectServer(
     res.status(200).json({ ok: true });
   });
 
+  const dashboardDistDir = options.dashboardDistDir ?? DEFAULT_DASHBOARD_DIST_DIR;
+  const dashboardIndexPath = resolve(dashboardDistDir, "index.html");
+  if (existsSync(dashboardIndexPath)) {
+    app.use(express.static(dashboardDistDir));
+    app.get("*", (req, res, next) => {
+      if (req.path === "/health" || req.path.startsWith("/socket.io")) {
+        next();
+        return;
+      }
+      res.sendFile(dashboardIndexPath);
+    });
+  } else {
+    app.get("/", (_req, res) => {
+      res.status(200).type("text/plain").send("ProConnect server is running. Dashboard build not found.");
+    });
+  }
+
   const httpServer = http.createServer(app);
   const io = new Server(httpServer, {
     cors: {
@@ -87,6 +113,7 @@ export function createProConnectServer(
     roomTtlMs: options.roomTtlMs ?? DEFAULT_ROOM_TTL_MINUTES * 60_000,
     now: options.now ?? (() => Date.now()),
     activeSocketByMember: new Map(),
+    observersByRoom: new Map(),
     roomLastActivity: new Map(),
     roomLocks: new Map(),
   };
@@ -102,14 +129,14 @@ export function createProConnectServer(
   const sweep = () => sweepRooms(ctx);
 
   const start = async (port: number): Promise<number> => {
-    await new Promise<void>((resolve, reject) => {
+    await new Promise<void>((resolveListen, rejectListen) => {
       const onError = (err: Error) => {
         httpServer.off("listening", onListening);
-        reject(err);
+        rejectListen(err);
       };
       const onListening = () => {
         httpServer.off("error", onError);
-        resolve();
+        resolveListen();
       };
       httpServer.once("error", onError);
       httpServer.once("listening", onListening);
@@ -141,20 +168,21 @@ export function createProConnectServer(
 
     io.disconnectSockets(true);
 
-    await new Promise<void>((resolve) => {
+    await new Promise<void>((resolveClose) => {
       io.close(() => {
-        resolve();
+        resolveClose();
       });
     });
 
     ctx.activeSocketByMember.clear();
+    ctx.observersByRoom.clear();
     ctx.roomLastActivity.clear();
 
     if (httpServer.listening) {
-      await new Promise<void>((resolve, reject) => {
+      await new Promise<void>((resolveClose, rejectClose) => {
         httpServer.close((err) => {
-          if (err) reject(err);
-          else resolve();
+          if (err) rejectClose(err);
+          else resolveClose();
         });
       });
     }

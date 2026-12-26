@@ -232,6 +232,10 @@ export const RoomJoinPayloadSchema = z.strictObject({
   headSha: HeadShaSchema,
 });
 
+export const RoomObservePayloadSchema = z.strictObject({
+  roomCode: RoomCodeSchema,
+});
+
 export const PresenceUpdatePayloadSchema = z.strictObject({
   activeFile: FilePathSchema.nullable(),
   intent: IntentSchema,
@@ -258,6 +262,10 @@ export const RoomCreateAckSchema = z.strictObject({
 
 export const RoomJoinAckSchema = z.strictObject({
   memberId: z.string().min(1),
+  state: RoomStateSchema,
+});
+
+export const RoomObserveAckSchema = z.strictObject({
   state: RoomStateSchema,
 });
 
@@ -320,9 +328,11 @@ export type RoomState = z.infer<typeof RoomStateSchema>;
 
 export type RoomCreatePayload = z.infer<typeof RoomCreatePayloadSchema>;
 export type RoomJoinPayload = z.infer<typeof RoomJoinPayloadSchema>;
+export type RoomObservePayload = z.infer<typeof RoomObservePayloadSchema>;
 export type PresenceUpdatePayload = z.infer<typeof PresenceUpdatePayloadSchema>;
 
 export type RoomCreateAck = z.infer<typeof RoomCreateAckSchema>;
 export type RoomJoinAck = z.infer<typeof RoomJoinAckSchema>;
+export type RoomObserveAck = z.infer<typeof RoomObserveAckSchema>;
 export type CommitRequestAck = z.infer<typeof CommitRequestAckSchema>;
 export type ErrorAck = { error: string };

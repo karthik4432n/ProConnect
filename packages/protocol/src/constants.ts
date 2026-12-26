@@ -32,6 +32,7 @@ export const ROOM_CODE_ALPHABET = "23456789ABCDEFGHJKMNPQRSTUVWXYZ";
 export const EVENTS = {
   ROOM_CREATE: "room:create",
   ROOM_JOIN: "room:join",
+  ROOM_OBSERVE: "room:observe",
   PRESENCE_UPDATE: "presence:update",
   COMMIT_REQUEST: "commit:request",
   COMMIT_RELEASE: "commit:release",

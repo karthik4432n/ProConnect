@@ -8,11 +8,12 @@
     "apps/*"
   ],
   "scripts": {
-    "build": "npm run build --workspace=@proconnect/protocol && npm run build --workspace=@proconnect/server && npm run build --workspace=proconnect",
-    "typecheck": "npm run build --workspace=@proconnect/protocol && npm run typecheck --workspace=@proconnect/server && npm run typecheck --workspace=proconnect",
+    "build": "npm run build --workspace=@proconnect/protocol && npm run build --workspace=@proconnect/server && npm run build --workspace=proconnect && npm run build --workspace=@proconnect/dashboard",
+    "typecheck": "npm run build --workspace=@proconnect/protocol && npm run typecheck --workspace=@proconnect/server && npm run typecheck --workspace=proconnect && npm run typecheck --workspace=@proconnect/dashboard",
     "test": "vitest run",
     "test:watch": "vitest",
     "dev:server": "npm run dev --workspace=@proconnect/server",
+    "dev:dashboard": "npm run dev --workspace=@proconnect/dashboard",
     "start:server": "npm run start --workspace=@proconnect/server",
     "package:extension": "npm run package --workspace=proconnect"
   },

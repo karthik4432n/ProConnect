@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { io as createClient, type Socket } from "socket.io-client";
 import {
@@ -8,6 +11,7 @@ import {
   type ErrorAck,
   type RoomCreateAck,
   type RoomJoinAck,
+  type RoomObserveAck,
   type RoomState,
 } from "@proconnect/protocol";
 import { loadConfig } from "../config.js";
@@ -934,5 +938,241 @@ describe("ProConnect server integration", () => {
     const stateA = await bobPromoted;
     expect(stateA.commitSlot.holderMemberId).toBe(bobInA.memberId);
     expect(stateA.commitSlot.queue).toEqual([]);
+  });
+
+  it("allows read-only observer to watch updates without appearing in members or warnings", async () => {
+    const alice = await spawnClient();
+    const bob = await spawnClient();
+    const observer = await spawnClient();
+
+    const created = await emitWithAck<RoomCreateAck>(alice, EVENTS.ROOM_CREATE, {
+      displayName: "Alice",
+      repoHash: "repo-observe",
+      branch: "main",
+      headSha: "1111111",
+    });
+
+    const observed = await emitWithAck<RoomObserveAck>(observer, EVENTS.ROOM_OBSERVE, {
+      roomCode: created.roomCode.toLowerCase(),
+    });
+    expect(observed.state.roomCode).toBe(created.roomCode);
+    expect(observed.state.members).toHaveLength(1);
+    expect(observed.state.warnings).toEqual([]);
+
+    const observerSeesBob = waitForState(observer, (s) => s.members.length === 2);
+    await emitWithAck<RoomJoinAck>(bob, EVENTS.ROOM_JOIN, {
+      roomCode: created.roomCode,
+      displayName: "Bob",
+      repoHash: "repo-observe",
+      branch: "main",
+      headSha: "1111111",
+    });
+    const stateWithBob = await observerSeesBob;
+    expect(stateWithBob.members.map((m) => m.displayName).sort()).toEqual(["Alice", "Bob"]);
+
+    // Presence update from Alice reaches observer.
+    const observerSeesPresence = waitForState(
+      observer,
+      (s) => s.members.some((m) => m.displayName === "Alice" && m.intent === "Watching test"),
+    );
+    alice.emit(EVENTS.PRESENCE_UPDATE, {
+      activeFile: "src/index.ts",
+      intent: "Watching test",
+      files: [{ path: "src/index.ts", ranges: [{ startLine: 1, endLine: 5 }], untracked: false, unsaved: true }],
+      branch: "main",
+      headSha: "1111111",
+    });
+    const afterPresence = await observerSeesPresence;
+    expect(afterPresence.members).toHaveLength(2);
+    expect(afterPresence.warnings).toEqual([]);
+  });
+
+  it("rejects observer presence/commit/heartbeat, rejects unknown keys, and prevents members from observing", async () => {
+    const alice = await spawnClient();
+    const observer = await spawnClient();
+
+    const created = await emitWithAck<RoomCreateAck>(alice, EVENTS.ROOM_CREATE, {
+      displayName: "Alice",
+      repoHash: "repo-obs-guard",
+      branch: "main",
+      headSha: "1111111",
+    });
+
+    // Reject unknown keys and code-content fields on room:observe.
+    const badObs = await emitWithAck<ErrorAck>(observer, EVENTS.ROOM_OBSERVE, {
+      roomCode: created.roomCode,
+      content: "secret",
+    });
+    expect(badObs.error.toLowerCase()).toContain("code content");
+
+    // Member cannot observe a room.
+    const memberObsErr = await emitWithAck<ErrorAck>(alice, EVENTS.ROOM_OBSERVE, {
+      roomCode: created.roomCode,
+    });
+    expect(memberObsErr.error.toLowerCase()).toContain("members cannot observe");
+
+    // Valid observer cannot perform member-only actions.
+    await emitWithAck<RoomObserveAck>(observer, EVENTS.ROOM_OBSERVE, {
+      roomCode: created.roomCode,
+    });
+
+    const pErr = waitForEvent<string>(observer, EVENTS.ERROR_MESSAGE);
+    observer.emit(EVENTS.PRESENCE_UPDATE, {
+      activeFile: "src/a.ts",
+      intent: "No",
+      files: [],
+      branch: "main",
+      headSha: "1111111",
+    });
+    expect((await pErr).toLowerCase()).toContain("read-only");
+
+    const commitAck = await emitWithAck<ErrorAck>(observer, EVENTS.COMMIT_REQUEST);
+    expect(commitAck.error.toLowerCase()).toContain("read-only");
+
+    const relErr = waitForEvent<string>(observer, EVENTS.ERROR_MESSAGE);
+    observer.emit(EVENTS.COMMIT_RELEASE);
+    expect((await relErr).toLowerCase()).toContain("read-only");
+
+    const hbErr = waitForEvent<string>(observer, EVENTS.ERROR_MESSAGE);
+    observer.emit(EVENTS.HEARTBEAT);
+    expect((await hbErr).toLowerCase()).toContain("read-only");
+  });
+
+  it("rate limits failed room:observe attempts double and handles observer switch/disconnect cleanly", async () => {
+    const clock = 1_700_000_000_000;
+    const rlServer = createProConnectServer({
+      corsOrigin: "*",
+      sweepIntervalMs: 0,
+      now: () => clock,
+      joinRateLimitMaxEvents: 4,
+      joinRateLimitWindowMs: 60_000,
+      joinFailureCost: 2,
+    });
+    const rlPort = await rlServer.start(0);
+    const rlUrl = `http://127.0.0.1:${rlPort}`;
+
+    try {
+      const obs = await connectClient(rlUrl);
+      clients.push(obs);
+
+      const fail1 = await emitWithAck<ErrorAck>(obs, EVENTS.ROOM_OBSERVE, {
+        roomCode: "22222222",
+      });
+      expect(fail1.error).toBe('Room "22222222" was not found.');
+
+      const fail2 = await emitWithAck<ErrorAck>(obs, EVENTS.ROOM_OBSERVE, {
+        roomCode: "33333333",
+      });
+      expect(fail2.error).toBe('Room "33333333" was not found.');
+
+      // 2 failed observes * cost 2 = 4 -> next attempt blocked by join rate limit.
+      const blocked = await emitWithAck<ErrorAck>(obs, EVENTS.ROOM_OBSERVE, {
+        roomCode: "44444444",
+      });
+      expect(blocked.error).toMatch(/rate limit/i);
+
+      obs.disconnect();
+    } finally {
+      await rlServer.close();
+    }
+  });
+
+  it("switches observer cleanly, evicts empty observed room, and notifies attached observer", async () => {
+    let clock = 1_700_000_000_000;
+    const ttlServer = createProConnectServer({
+      corsOrigin: "*",
+      sweepIntervalMs: 0,
+      now: () => clock,
+      presenceTimeoutMs: 60_000,
+      roomTtlMs: 10_000,
+    });
+    const ttlPort = await ttlServer.start(0);
+    const ttlUrl = `http://127.0.0.1:${ttlPort}`;
+
+    try {
+      const alice = await connectClient(ttlUrl);
+      clients.push(alice);
+      const bob = await connectClient(ttlUrl);
+      clients.push(bob);
+      const observer = await connectClient(ttlUrl);
+      clients.push(observer);
+
+      const roomA = await emitWithAck<RoomCreateAck>(alice, EVENTS.ROOM_CREATE, {
+        displayName: "Alice",
+        repoHash: "repo-obs-evict-a",
+        branch: "main",
+        headSha: "1111111",
+      });
+      const roomB = await emitWithAck<RoomCreateAck>(bob, EVENTS.ROOM_CREATE, {
+        displayName: "Bob",
+        repoHash: "repo-obs-evict-b",
+        branch: "main",
+        headSha: "1111111",
+      });
+
+      await emitWithAck<RoomObserveAck>(observer, EVENTS.ROOM_OBSERVE, {
+        roomCode: roomA.roomCode,
+      });
+      // Switch observer to roomB cleanly.
+      const obsB = await emitWithAck<RoomObserveAck>(observer, EVENTS.ROOM_OBSERVE, {
+        roomCode: roomB.roomCode,
+      });
+      expect(obsB.state.roomCode).toBe(roomB.roomCode);
+
+      // Disconnect Bob so roomB has no online members, then advance past roomTtlMs.
+      bob.disconnect();
+      await new Promise((r) => setTimeout(r, 30));
+
+      const expiryNotice = waitForEvent<string>(observer, EVENTS.ERROR_MESSAGE);
+      clock += 11_000;
+      await ttlServer.sweep();
+
+      expect(await expiryNotice).toContain("expired");
+      expect(await ttlServer.store.getRoom(roomB.roomCode)).toBeNull();
+
+      // Observer socket can now observe roomA cleanly after roomB evicted.
+      const obsAAgain = await emitWithAck<RoomObserveAck>(observer, EVENTS.ROOM_OBSERVE, {
+        roomCode: roomA.roomCode,
+      });
+      expect(obsAAgain.state.roomCode).toBe(roomA.roomCode);
+      observer.disconnect();
+    } finally {
+      await ttlServer.close();
+    }
+  });
+
+  it("serves dashboard dist when present and keeps /health intact whether dist exists or not", async () => {
+    const tempDir = mkdtempSync(join(tmpdir(), "proconnect-dash-"));
+    const indexHtml = "<!doctype html><html><body>ProConnect Test Dashboard</body></html>";
+    writeFileSync(join(tempDir, "index.html"), indexHtml, "utf8");
+
+    const withDash = createProConnectServer({
+      corsOrigin: "*",
+      sweepIntervalMs: 0,
+      dashboardDistDir: tempDir,
+    });
+    const withoutDash = createProConnectServer({
+      corsOrigin: "*",
+      sweepIntervalMs: 0,
+      dashboardDistDir: join(tempDir, "missing"),
+    });
+
+    try {
+      const p1 = await withDash.start(0);
+      const r1 = await fetch(`http://127.0.0.1:${p1}/`);
+      expect(r1.status).toBe(200);
+      expect(await r1.text()).toContain("ProConnect Test Dashboard");
+      expect(await (await fetch(`http://127.0.0.1:${p1}/health`)).json()).toEqual({ ok: true });
+
+      const p2 = await withoutDash.start(0);
+      const r2 = await fetch(`http://127.0.0.1:${p2}/`);
+      expect(r2.status).toBe(200);
+      expect(await r2.text()).toContain("Dashboard build not found");
+      expect(await (await fetch(`http://127.0.0.1:${p2}/health`)).json()).toEqual({ ok: true });
+    } finally {
+      await withDash.close();
+      await withoutDash.close();
+      rmSync(tempDir, { recursive: true, force: true });
+    }
   });
 });
