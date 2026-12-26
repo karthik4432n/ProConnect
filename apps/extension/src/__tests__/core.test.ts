@@ -123,6 +123,9 @@ describe("path normalization and privacy filtering", () => {
     expect(isIgnoredPath("node_modules/pkg/index.js")).toBe(true);
     expect(isIgnoredPath("apps/server/dist/index.js")).toBe(true);
     expect(isIgnoredPath(".git/HEAD")).toBe(true);
+    expect(isIgnoredPath(".vscode/")).toBe(true);
+    expect(isIgnoredPath(".vscode/settings.json")).toBe(true);
+    expect(isIgnoredPath("apps/web/.VSCODE/launch.json")).toBe(true);
     expect(isIgnoredPath("coverage/lcov.info")).toBe(true);
     expect(isIgnoredPath(".env.example")).toBe(true);
     expect(isIgnoredPath("src/app.ts")).toBe(false);
@@ -209,12 +212,13 @@ describe("claim building", () => {
       ["src/app.ts", [{ startLine: 14, endLine: 20 }]],
       ["src/unsaved.ts", [{ startLine: 1, endLine: 3 }]],
       [".env.local", [{ startLine: 1, endLine: 1 }]],
+      [".vscode/settings.json", [{ startLine: 1, endLine: 4 }]],
     ]);
 
     const claims = buildFileClaims({
       activeFile: "src/unsaved.ts",
-      changedPaths: ["src/app.ts", ".env", "node_modules/x/index.js"],
-      untrackedPaths: ["src/new.ts", "apps/api/.env.dev"],
+      changedPaths: ["src/app.ts", ".env", "node_modules/x/index.js", ".vscode/tasks.json"],
+      untrackedPaths: ["src/new.ts", "apps/api/.env.dev", ".vscode/"],
       diffRangesByPath: diffRanges,
       dirtyFiles,
       gitIgnoredPaths: new Set(["generated/out.js"]),
@@ -242,6 +246,7 @@ describe("claim building", () => {
     ]);
 
     expect(sanitizeActiveFile(".env")).toBeNull();
+    expect(sanitizeActiveFile(".vscode/settings.json")).toBeNull();
     expect(sanitizeActiveFile("generated/out.js", new Set(["generated/out.js"]))).toBeNull();
     expect(sanitizeActiveFile(".\\src\\app.ts")).toBe("src/app.ts");
     expect(
@@ -251,6 +256,27 @@ describe("claim building", () => {
         { startLine: 3, endLine: 6 },
       ]),
     ).toEqual([{ startLine: 1, endLine: 8 }]);
+  });
+
+  it("never claims .vscode/ paths from git status, diffs, dirty editors, or activeFile", () => {
+    const claims = buildFileClaims({
+      activeFile: ".vscode/settings.json",
+      changedPaths: [".vscode/extensions.json", "src/real.ts"],
+      untrackedPaths: [".vscode/", ".vscode/launch.json", "packages/a/.vscode/tasks.json"],
+      diffRangesByPath: new Map([[".vscode/settings.json", [{ startLine: 1, endLine: 10 }]]]),
+      dirtyFiles: new Map([[".vscode/settings.json", [{ startLine: 2, endLine: 3 }]]]),
+    });
+
+    expect(claims).toEqual([
+      {
+        path: "src/real.ts",
+        ranges: [],
+        untracked: false,
+        unsaved: false,
+      },
+    ]);
+    expect(sanitizeActiveFile(".vscode/")).toBeNull();
+    expect(sanitizeActiveFile("apps/extension/.vscode/settings.json")).toBeNull();
   });
 });
 

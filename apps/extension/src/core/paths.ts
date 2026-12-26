@@ -1,6 +1,6 @@
 import { LIMITS, normalizePath } from "@proconnect/protocol";
 
-const IGNORED_SEGMENTS = new Set([".git", "node_modules", "dist", "coverage"]);
+const IGNORED_SEGMENTS = new Set([".git", ".vscode", "node_modules", "dist", "coverage"]);
 const CONTROL_CHARS_REGEX = /[\x00-\x1f\x7f]/g;
 const WINDOWS_DRIVE_REGEX = /^[a-zA-Z]:\//;
 
@@ -78,7 +78,7 @@ export function isEnvFile(relativePath: string): boolean {
 
 /**
  * Returns true if the path lives inside an always-ignored directory
- * (.git, node_modules, dist, coverage) or matches .env*.
+ * (.git, .vscode, node_modules, dist, coverage) or matches .env*.
  */
 export function isIgnoredPath(relativePath: string): boolean {
   const normalized = normalizePath(relativePath);
