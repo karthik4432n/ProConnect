@@ -1,67 +1,116 @@
 # ProConnect
 
-Server, VS Code extension, and read-only team dashboard working. Manual two-window test passed locally and on Render.
+**Two devs, one file, zero peace of mind.** ProConnect taps you on the shoulder before Git drops the merge bomb.
 
-ProConnect is a conflict radar for coding teams. When teammates and their AI agents edit the same repository, ProConnect warns them before they collide at commit time. It is not an editor, does not replace GitHub, and never syncs code, commits, pushes, or merges. Git stays the source of truth.
+`License: MIT` · `60 passing tests` · [Live Dashboard](https://proconnect-kr9a.onrender.com) · [GitHub](https://github.com/karthik4432n/ProConnect)
 
-Monorepo packages: `packages/protocol` (shared Zod schemas & conflict rules), `apps/server` (Socket.IO realtime server + static dashboard hosting), `apps/extension` (VS Code extension), and `apps/dashboard` (read-only React + Vite team dashboard).
+![ProConnect live team dashboard showing a red OVERLAP warning, active members, and commit slot status](docs/screenshots/dashboard.png)
 
-## Privacy Rule
+## The problem
 
-**No code content is ever sent or stored.** Payloads are metadata only (display name, repo hash, branch, commit SHA, file paths, line ranges, untracked/unsaved flags, and short intent). Any payload containing code-content fields (such as `content`, `code`, `diff`, `patch`, `source`, `text`, or `lines`) or unknown extra fields is rejected with an `error:message`.
+You and your teammate edit the same repo. Your AI agent rewrites five more files while you grab coffee.  
+Nobody knows who touched what until `git push` turns into a boss fight.  
+Merge conflicts are where hackathon nights go to die.
 
-## Install
+## What ProConnect does
+
+1. **Conflict radar warnings (red / yellow)** — compares every online pair of teammates in real time. Overlapping or near-overlapping lines (gap of 3 lines or fewer) light up **red**; same file farther apart, untracked files, stale commits, and branch mismatches show **yellow**.
+2. **Commit slot queue** — one person commits at a time per room. First request gets the green light; everyone else joins a FIFO queue that auto-advances when the holder releases, disconnects, or 5 minutes pass. (Coordination only — ProConnect never runs `git commit` or `git push`.)
+3. **Live team dashboard** — a calm, dark charcoal-gray read-only board where anyone with the room code can watch members, warnings, and the commit queue without joining as a member or triggering noise.
+4. **AI-agent disk-edit detection** — watches workspace files on disk (debounced at 500 ms), so edits from agents or scripts outside your editor still show up as one clean presence update instead of twenty.
+5. **Metadata-only privacy** — sends paths, line ranges, branch, commit SHA, hashed repo origin, display name, and short intent. Never your code.
+
+![VS Code status bar showing a red ProConnect overlap warning and notification](docs/screenshots/red-warning.png)
+*One red warning in the status bar before the conflict ever hits Git — throttled to once per file and teammate per minute.*
+
+![VS Code notification showing the commit slot is busy and queued at position 1](docs/screenshots/commit-slot.png)
+*When someone else holds the commit slot, ProConnect queues you cleanly and tells you the moment it is your turn.*
+
+## Try it in 2 minutes
+
+1. **Open the live dashboard** at [https://proconnect-kr9a.onrender.com](https://proconnect-kr9a.onrender.com) (first load may take a few seconds if Render's free tier is waking up).
+2. **Clone and package the VS Code extension**:
+
+   ```bash
+   git clone https://github.com/karthik4432n/ProConnect.git
+   cd ProConnect
+   npm install
+   npm run build
+   npm run package:extension
+   ```
+
+3. **Install the `.vsix`** in VS Code (or Cursor / Antigravity / any VS Code-family editor):
+
+   ```bash
+   code --install-extension apps/extension/proconnect-0.1.0.vsix
+   ```
+
+4. **Point it at the live server** in Settings:
+   - `proconnect.serverUrl` → `https://proconnect-kr9a.onrender.com`
+   - `proconnect.displayName` → leave blank to use `git config user.name`, or pick your own name.
+5. **Create a room**: Command Palette → `ProConnect: Create Room`. The 8-character code is copied to your clipboard.
+6. **Share the code**: your teammate runs `ProConnect: Join Room` with the same code (and anyone can watch it read-only on the dashboard).
+
+## 🔒 Privacy, seriously
+
+- **No code content ever leaves your machine.** Not one line, not one diff snippet, not one character.
+- Only metadata is sent: repo-relative POSIX file paths, line ranges, branch, HEAD SHA, a 16-char SHA-256 `repoHash`, display name, and short intent.
+- Strict Zod 4 schemas reject unknown keys and any payload containing code-content fields (`content`, `code`, `diff`, `patch`, `source`, `text`, `lines`, etc.).
+- Origin remote URLs are hashed locally (with credentials stripped) and never transmitted.
+- `.env*` files, `.git/`, `.vscode/`, `node_modules/`, `dist/`, `coverage/`, and git-ignored paths are never claimed — even if Git tracks them.
+- Zero telemetry, zero analytics, zero external fonts or CDNs.
+
+## How it works
+
+```text
+VS Code Extension (eyes)  ──metadata only──▶  Socket.IO Server (brain)  ──▶  IDE Warnings
+  git status + diff -U0                         validates with Zod 4          status bar + popups
+  unsaved editor ranges                         computes pair conflicts       commit slot FIFO
+  debounced disk watcher                        serves read-only observer ─▶  Team Dashboard
+```
+
+Monorepo layout:
+
+- `packages/protocol` — shared TypeScript types, strict Zod 4 schemas, and pure conflict rules.
+- `apps/server` — Express + Socket.IO server with in-memory `RoomStore`, rate limiting, empty-room TTL eviction, and static hosting for the built dashboard.
+- `apps/extension` — standalone bundled VS Code extension (`esbuild` → `dist/extension.js`, packaged via `vsce`).
+- `apps/dashboard` — React + Vite read-only team dashboard using `room:observe`.
+
+## Run locally
 
 ```bash
 npm install
+npm run build
+npm run start:server   # serves API + built dashboard on http://localhost:3001
+npm test               # runs all 60 unit and integration tests
 ```
 
-## Configuration
-
-Copy `.env.example` to `.env` if you want to customize environment variables (never commit `.env`):
+Optional environment variables (see [.env.example](.env.example); never commit `.env`):
 
 - `PORT` — HTTP/Socket.IO port (default `3001`)
 - `CORS_ORIGIN` — allowed origin or comma-separated origins (default `*`)
 - `ROOM_TTL_MINUTES` — minutes of inactivity before an empty room is evicted (default `120`)
 
-## Run
+For live dashboard hacking with hot reload, run `npm run dev:server` in one terminal and `npm run dev:dashboard` (`http://localhost:5173`) in another.
 
-Build and start the server:
+## Honest limits
 
-```bash
-npm run build
-npm run start:server
-```
+- **In-memory rooms**: restarting the server clears active rooms (designed behind a `RoomStore` interface so Postgres can drop in later).
+- **Render free tier sleeps**: the live server spins down when idle, so the first request after a quiet period can take a moment to wake up.
+- **No accounts/auth yet**: the 8-character room code (plus matching `repoHash` for members) is the key; anyone with the code can watch the dashboard or rejoin with an existing display name.
+- **VS Code-family editors only**: works in VS Code and compatible forks today; no JetBrains or Neovim plugin yet.
 
-Development mode (with reload):
+## Roadmap *(not built yet)*
 
-```bash
-npm run dev:server
-```
+- Publish the extension to Open VSX and the VS Code Marketplace.
+- Real auth tokens for rooms and member identity (no display-name takeover).
+- Function-level conflict warnings powered by Tree-sitter.
+- Persistent rooms backed by Postgres.
 
-Health check:
+<details>
+<summary><strong>Reference: Socket events, commands, and manual checklist</strong></summary>
 
-```bash
-GET /health -> { "ok": true }
-```
-
-## Tests
-
-Run all unit and integration tests:
-
-```bash
-npm test
-```
-
-Typecheck all workspaces:
-
-```bash
-npm run typecheck
-```
-
-## Socket Events
-
-### Client to Server
+### Client → Server Events
 
 | Event | Payload | Ack |
 | --- | --- | --- |
@@ -73,97 +122,34 @@ npm run typecheck
 | `commit:release` | *(empty)* | — |
 | `heartbeat` | *(empty)* | — |
 
-### Server to Client
+### Server → Client Events
 
 | Event | Payload |
 | --- | --- |
 | `room:state` | Full `RoomState` (`roomCode`, `repoHash`, `members`, `warnings`, `commitSlot`) |
 | `error:message` | Plain human-readable error string |
 
-## VS Code Extension (`apps/extension`)
+### Extension Commands (`ProConnect` category)
 
-The extension senses Git status/diff metadata, unsaved editor edits, and external disk edits (from AI agents or scripts) and streams metadata-only presence to the ProConnect server.
-
-### Build & Package
-
-```bash
-npm run build
-npm run package:extension
-```
-
-This bundles `apps/extension` (including `@proconnect/protocol` and `socket.io-client`) into a single standalone `apps/extension/dist/extension.js` and produces `apps/extension/proconnect-0.1.0.vsix` with no `node_modules`.
-
-### Run in Extension Development Host (F5)
-
-1. Open the `ProConnect` folder in VS Code.
-2. Add a launch config if you do not have one yet (`.vscode/launch.json`) with `"type": "extensionHost"` and `"args": ["--extensionDevelopmentPath=${workspaceFolder}/apps/extension"]`, or open `apps/extension` directly in VS Code.
-3. Run `npm run build` first, then press `F5` to launch the Extension Development Host.
-
-### Settings
-
-- `proconnect.serverUrl` (default: `http://localhost:3001`) — ProConnect server URL.
-- `proconnect.displayName` (default: `""`) — name shown to teammates; leave empty to use `git user.name`.
-
-### Commands (Command Palette → `ProConnect`)
-
-- **Create Room** — creates a room, copies the 8-character code to clipboard, shows notification.
-- **Join Room** — prompts for a room code and joins.
-- **Leave Room** — disconnects cleanly, clears saved room/intent, hides the status bar item.
-- **Set Intent** — sets or clears a short note describing what you are working on.
-- **Request Commit Slot** — requests or queues for the room's single commit slot.
-- **Release Commit Slot** — releases the slot (or leaves the queue).
-
-Clicking the status bar item opens a Quick Pick with commit slot holder, members (active file & intent), all room warnings, and quick actions.
-
-### Extension Privacy Rule
-
-- Only **paths (repo-relative, POSIX slashes), line ranges, branch, HEAD SHA, 16-hex `repoHash`, display name, and short intent** are sent.
-- Remote URLs, absolute paths, and code contents are never transmitted.
-- Files matching `.env*` (and `.git`, `node_modules`, `dist`, `coverage`, and git-ignored files) are never claimed, even if Git tracks them.
-- No telemetry, analytics, or external calls other than `proconnect.serverUrl`.
+- `Create Room` — creates a room, copies the 8-char code to clipboard.
+- `Join Room` — prompts for room code and joins.
+- `Leave Room` — disconnects, clears saved session, hides status bar item.
+- `Set Intent` — sets or clears a short description of what you are working on.
+- `Request Commit Slot` / `Release Commit Slot` — coordinates commits via the room's FIFO queue.
 
 ### Manual Two-Window Test Checklist
 
-1. **Start the server**: run `npm run build && npm run start:server`.
-   - *Expected*: logs `ProConnect server listening on port 3001`; `GET http://localhost:3001/health` returns `{"ok":true}`.
-2. **Open two VS Code Extension Development Host windows** on the same Git repository with different `proconnect.displayName` values (e.g. `Alice` and `Bob`).
-   - *Expected*: both windows activate without errors; status bar item stays hidden until joining a room.
-3. **Create a room in Window 1**: run `ProConnect: Create Room`.
-   - *Expected*: notification shows an 8-character room code and copies it to clipboard; status bar turns green showing the code and `(1)`.
-4. **Join the room in Window 2**: run `ProConnect: Join Room` and paste the code.
-   - *Expected*: notification confirms joined with `2 online`; both status bars show `(2)`.
-5. **Edit overlapping lines in the same file** in both windows (no need to save).
-   - *Expected*: within ~500ms, both status bars turn red (`Overlap: <file>`) and each window shows one red warning notification (throttled to once per minute per file+teammate).
-6. **Click the status bar item** in either window.
-   - *Expected*: Quick Pick shows both members with active file/intent, the red warning, commit slot status, and actions.
-7. **Request Commit Slot in Window 1, then Window 2**: run `ProConnect: Request Commit Slot` in both.
-   - *Expected*: Window 1 gets "Commit slot granted"; Window 2 gets "queued at position 1"; Window 2's status bar shows `slot: Alice`.
-8. **Release Commit Slot in Window 1**: run `ProConnect: Release Commit Slot`.
-   - *Expected*: Window 1 shows "Commit slot released"; Window 2 automatically receives a notification "Commit slot granted in room ...".
-9. **Leave Room**: run `ProConnect: Leave Room` in both windows.
-   - *Expected*: status bar hides and reopening VS Code does not auto-rejoin.
+1. Start the server (`npm run build && npm run start:server`); `GET /health` returns `{"ok":true}`.
+2. Open two Extension Development Host windows (`F5` in `apps/extension`) on the same repo with different `proconnect.displayName` values.
+3. Run `ProConnect: Create Room` in Window 1 → green status bar `(1)` and code copied.
+4. Run `ProConnect: Join Room` in Window 2 → both status bars show `(2)`.
+5. Edit overlapping lines in the same file → both status bars turn red with `Overlap: <file>` and one throttled notification fires.
+6. Run `ProConnect: Request Commit Slot` in Window 1, then Window 2 → Window 1 granted, Window 2 queued at position 1 with `slot: <name>` in status bar.
+7. Run `ProConnect: Release Commit Slot` in Window 1 → Window 2 gets granted automatically.
+8. Run `ProConnect: Leave Room` in both windows → status bars hide and restart does not auto-rejoin.
 
-## Team Dashboard (`apps/dashboard`)
+</details>
 
-A calm, read-only traffic control board for watching a ProConnect room without joining as a member.
+## License
 
-- **Live URL**: https://proconnect-kr9a.onrender.com (the server serves `apps/dashboard/dist` at `/` and keeps `GET /health` returning `{ "ok": true }`).
-- **What it shows**:
-  - Warnings panel (red first, then yellow, naming the file and both people; calm green `"All clear. No collisions."` when empty).
-  - Commit slot panel (holder + ordered queue, or `"Slot is free"`).
-  - Members list (online first, branch + short commit SHA, active file, intent, changed files with line ranges; offline members greyed).
-  - Live updates via Socket.IO with automatic reconnect and re-observe; remembers the last room code in `localStorage` for one-click rejoin.
-- **Observer privacy**: The dashboard uses `room:observe`, sending **only `{ roomCode }`**. It never appears in `members`, creates no warnings, cannot hold the commit slot, uses no analytics or external CDNs/fonts, and receives metadata only.
-
-### Local Dashboard Dev
-
-```bash
-# Terminal 1: start the server on http://localhost:3001
-npm run dev:server
-
-# Terminal 2: start the Vite dev server on http://localhost:5173
-npm run dev:dashboard
-```
-
-When running on Vite's dev port (`5173`), the dashboard defaults to `http://localhost:3001` (editable via **Server settings** on the entry screen). When built and served by the ProConnect server (`npm run build && npm run start:server`), it connects to the same origin automatically.
-
+MIT — see [LICENSE](LICENSE).
