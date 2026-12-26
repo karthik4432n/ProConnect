@@ -42,7 +42,7 @@ Merge conflicts are where hackathon nights go to die.
 3. **Install the `.vsix`** in VS Code (or Cursor / Antigravity / any VS Code-family editor):
 
    ```bash
-   code --install-extension apps/extension/proconnect-0.1.0.vsix
+   code --install-extension apps/extension/proconnect-0.1.1.vsix
    ```
 
 4. **Point it at the live server** in Settings:

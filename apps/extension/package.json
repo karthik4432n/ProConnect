@@ -2,7 +2,7 @@
   "name": "proconnect",
   "displayName": "ProConnect",
   "description": "Metadata-only conflict radar for coding teams and their AI agents.",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "publisher": "proconnect",
   "private": true,
   "engines": {
@@ -68,7 +68,7 @@
   "scripts": {
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "build": "node esbuild.config.mjs",
-    "package": "npm run build && vsce package --no-dependencies --allow-missing-repository -o proconnect-0.1.0.vsix"
+    "package": "npm run build && vsce package --no-dependencies --allow-missing-repository -o proconnect-0.1.1.vsix"
   },
   "devDependencies": {
     "@proconnect/protocol": "*",
