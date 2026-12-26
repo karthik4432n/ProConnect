@@ -1,0 +1,24 @@
+{
+  "name": "proconnect",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "build": "npm run build --workspace=@proconnect/protocol && npm run build --workspace=@proconnect/server && npm run build --workspace=proconnect",
+    "typecheck": "npm run build --workspace=@proconnect/protocol && npm run typecheck --workspace=@proconnect/server && npm run typecheck --workspace=proconnect",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "dev:server": "npm run dev --workspace=@proconnect/server",
+    "start:server": "npm run start --workspace=@proconnect/server",
+    "package:extension": "npm run package --workspace=proconnect"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "typescript": "^5.7.2",
+    "vitest": "^2.1.8"
+  }
+}
